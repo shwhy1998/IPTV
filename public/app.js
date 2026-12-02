@@ -161,7 +161,7 @@ function channelList() {
         const previous = channels.slice(0, position).findLast(item => item.channel.group === channel.group);
         const next = channels.slice(position + 1).find(item => item.channel.group === channel.group);
         const fcc = channel.lines.some(line => line.mode === 'custom' ? line.fcc : line.mode === 'inherit' && state.fcc);
-        const labels = channel.lines.map(line => line.label || line.protocol.toUpperCase());
+        const labels = channel.lines.map(line => line.label || '高清');
         const terms = [channel.name, channel.group, ...channel.lines.map(line => line.target), ...labels].join(' ').toLowerCase();
         return `<article class="row channel-row" data-search="${attr(terms)}">
         <div class="channel-identity">${channelLogo(channel, true)}<div><strong>${escape(channel.name)}</strong>

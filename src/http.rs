@@ -58,9 +58,11 @@ impl Representation {
         if compressed {
             builder = builder.header(header::VARY, "Accept-Encoding");
         }
+        // If-None-Match uses weak comparison for both GET and HEAD.
         if tags
             .split(',')
-            .any(|tag| matches!(tag.trim(), "*") || tag.trim() == self.etag)
+            .map(str::trim)
+            .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == &self.etag[2..])
         {
             return builder.status(304).body(Body::empty()).unwrap();
         }
@@ -357,13 +359,15 @@ async fn dispatch(app: &Arc<App>, request: Request, gateway: bool) -> Response {
             };
             if let Some((mime, bytes)) = inline_logo(&source) {
                 return match STANDARD.decode(bytes) {
-                    Ok(decoded) => response(200, mime, decoded),
+                    Ok(decoded) => Representation::new(decoded, mime).response(headers, false),
                     Err(_) => not_found(),
                 };
             }
             if http_url(&source) {
                 return match logos::cached(app, &source).await {
-                    Ok(Some((bytes, mime))) => response(200, mime, bytes),
+                    Ok(Some((bytes, mime))) => {
+                        Representation::new(bytes, mime).response(headers, false)
+                    }
                     Ok(None) => response(503, "text/plain; charset=utf-8", "台标尚未缓存"),
                     Err(error) => {
                         eprintln!("无法读取频道 {id} 的台标缓存: {error}");

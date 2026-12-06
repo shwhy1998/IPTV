@@ -109,7 +109,7 @@ function header(title, subtitle, action = '') {
 
 function channelLogo(channel, saved = false) {
   const initials = channel.name.match(/^CCTV-(.+)$/)?.[1] || Array.from(channel.name).slice(0, 2).join('') || '台';
-  const source = saved ? './logos/' + encodeURIComponent(channel.id) : channel.logo;
+  const source = saved ? './api/logo-preview/' + encodeURIComponent(channel.id) : channel.logo;
   const logo = channel.logo
     ? `<img class="logo-image" src="${attr(source)}" alt="" loading="lazy" decoding="async">` : '';
   return `<span class="logo" aria-hidden="true"><span class="logo-initials">${escape(initials)}</span>${logo}</span>`;

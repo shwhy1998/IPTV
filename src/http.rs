@@ -29,6 +29,8 @@ use std::{
 
 const PREFIX: &str = "/app/iptv-manager";
 const MAX_SETTINGS: usize = 32 << 20;
+const LOGO_PATH: &str = "/logos/";
+const LOGO_PREVIEW_PATH: &str = "/api/logo-preview/";
 
 pub(crate) struct Representation {
     body: axum::body::Bytes,
@@ -238,10 +240,9 @@ async fn dispatch(app: &Arc<App>, request: Request, gateway: bool) -> Response {
             return not_found();
         };
         path = stripped;
-    } else if app.subscription_only
-        && !(reading
-            && (matches!(path, "/playlist.m3u" | "/epg.xml") || path.starts_with("/logos/")))
-    {
+    }
+    let subscription = matches!(path, "/playlist.m3u" | "/epg.xml") || path.starts_with(LOGO_PATH);
+    if (gateway && subscription) || (!gateway && !(reading && subscription)) {
         return not_found();
     }
     if !reading
@@ -321,7 +322,7 @@ async fn dispatch(app: &Arc<App>, request: Request, gateway: bool) -> Response {
             drop(state);
             guide.response(headers, true)
         }
-        "/playlist.m3u" if !gateway => {
+        "/playlist.m3u" => {
             let host = field(headers, "host");
             let fallback = format!("http://{host}");
             let state = app.state.read().await;
@@ -341,8 +342,12 @@ async fn dispatch(app: &Arc<App>, request: Request, gateway: bool) -> Response {
             }
             result
         }
-        _ if path.starts_with("/logos/") => {
-            let Ok(id) = percent_decode_str(&path[7..]).decode_utf8() else {
+        _ if path.starts_with(LOGO_PATH) || path.starts_with(LOGO_PREVIEW_PATH) => {
+            let id = path
+                .strip_prefix(LOGO_PATH)
+                .or_else(|| path.strip_prefix(LOGO_PREVIEW_PATH))
+                .unwrap();
+            let Ok(id) = percent_decode_str(id).decode_utf8() else {
                 return not_found();
             };
             let source = app

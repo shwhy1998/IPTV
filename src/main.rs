@@ -15,7 +15,6 @@ use tokio::sync::{RwLock, Semaphore};
 struct App {
     data: PathBuf,
     public_base: Option<String>,
-    subscription_only: bool,
     state: RwLock<AppState>,
     client: reqwest::Client,
     logo_jobs: Jobs<String>,
@@ -89,7 +88,6 @@ async fn main() -> Result<()> {
     let app = Arc::new(App {
         data,
         public_base,
-        subscription_only: socket.is_some(),
         state: RwLock::new(AppState {
             config,
             epg,

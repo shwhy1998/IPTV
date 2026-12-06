@@ -51,7 +51,9 @@ jobs:
           export TRIM_SERVICE_PORT=18787
           mkdir -p "$TRIM_APPDEST" "$TRIM_PKGVAR" "$TRIM_DATA_SHARE_PATHS"
           cp "target/fnos/iptv-manager-$ARCH" "$TRIM_APPDEST/"
-          printf '{"channels":[],"epgSources":[]}' > "$TRIM_DATA_SHARE_PATHS/settings.json"
+          jq -n --arg logo "data:image/png;base64,$(base64 -w0 fnos/icon-64.png)" \
+            '{channels:[{id:"sample", name:"Example", group:"", logo:$logo, lines:[]}], epgSources:[]}' \
+            > "$TRIM_DATA_SHARE_PATHS/settings.json"
           trap 'bash fnos/main stop; cat "$TRIM_PKGVAR/app.log" 2>/dev/null || true; rm -rf "$smoke"' EXIT
           bash fnos/main start
           bash fnos/main status
@@ -59,11 +61,17 @@ jobs:
           test "$(stat -c %a "$socket")" = 600
           curl -fsS http://127.0.0.1:18787/playlist.m3u | grep -Fx '#EXTM3U x-tvg-url="http://127.0.0.1:18787/epg.xml"'
           curl -fsS http://127.0.0.1:18787/epg.xml | grep -Fx '<tv></tv>'
+          curl -fsS http://127.0.0.1:18787/logos/sample | cmp - fnos/icon-64.png
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18787/api/state)" = 404
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18787/api/logo-preview/sample)" = 404
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:18787/api/logos/refresh)" = 404
           test "$(curl -s -o /dev/null -w '%{http_code}' --unix-socket "$socket" http://localhost/app/iptv-manager/api/state)" = 403
-          curl -fsS --unix-socket "$socket" -H 'X-Trim-Userid: 1000' -H 'X-Trim-Isadmin: true' \
-            http://localhost/app/iptv-manager/api/state | jq -e '.state.channels == []'
+          gateway=(--unix-socket "$socket" -H 'X-Trim-Userid: 1000' -H 'X-Trim-Isadmin: true')
+          for path in playlist.m3u epg.xml logos/sample; do
+            test "$(curl -s -o /dev/null -w '%{http_code}' "${gateway[@]}" "http://localhost/app/iptv-manager/$path")" = 404
+          done
+          curl -fsS "${gateway[@]}" http://localhost/app/iptv-manager/api/state | jq -e '.state.channels[0].id == "sample"'
+          curl -fsS "${gateway[@]}" http://localhost/app/iptv-manager/api/logo-preview/sample | cmp - fnos/icon-64.png
       - uses: actions/upload-artifact@v4
         with:
           name: iptv-manager-${{ matrix.arch }}

@@ -9,9 +9,13 @@ on:
       - 'src/**'
       - 'public/**'
       - 'fnos/**'
+      - '!fnos/README.md'
       - '.github/workflows/fnos-release.yml'
       - '.gitattributes'
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   compile:
@@ -26,57 +30,46 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - name: Build Rust binary
+      - name: Prepare Rust toolchain
+        id: rust
         env:
           ARCH: ${{ matrix.arch }}
-          CC: musl-gcc
         run: |
           sudo apt-get update
           sudo apt-get install -y musl-tools
           rustup update stable
           target="$ARCH-unknown-linux-musl"
           rustup target add --toolchain stable "$target"
-          cargo +stable rustc --locked --release --target "$target" -- \
-            -C linker=rust-lld -C linker-flavor=ld.lld
-          mkdir -p target/fnos
-          cp "target/$target/release/iptv-manager" "target/fnos/iptv-manager-$ARCH"
-      - name: Verify fnOS startup and gateway
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+          echo "compiler=$(rustc +stable -Vv | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Cache Cargo dependencies and build outputs
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/src
+            target/release
+            target/${{ steps.rust.outputs.target }}/release
+          key: cargo-${{ steps.rust.outputs.target }}-${{ steps.rust.outputs.compiler }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', '.github/workflows/fnos-release.yml') }}
+      - name: Build Rust binary
         env:
           ARCH: ${{ matrix.arch }}
+          TARGET: ${{ steps.rust.outputs.target }}
+          CC: musl-gcc
         run: |
-          smoke=$(mktemp -d)
-          export TRIM_APPDEST="$smoke/app"
-          export TRIM_PKGVAR="$smoke/var"
-          export TRIM_DATA_SHARE_PATHS="$smoke/data"
-          export TRIM_SERVICE_PORT=18787
-          mkdir -p "$TRIM_APPDEST" "$TRIM_PKGVAR" "$TRIM_DATA_SHARE_PATHS"
-          cp "target/fnos/iptv-manager-$ARCH" "$TRIM_APPDEST/"
-          jq -n --arg logo "data:image/png;base64,$(base64 -w0 fnos/icon-64.png)" \
-            '{channels:[{id:"sample", name:"Example", group:"", logo:$logo, lines:[]}], epgSources:[]}' \
-            > "$TRIM_DATA_SHARE_PATHS/settings.json"
-          trap 'bash fnos/main stop; cat "$TRIM_PKGVAR/app.log" 2>/dev/null || true; rm -rf "$smoke"' EXIT
-          bash fnos/main start
-          bash fnos/main status
-          socket="$TRIM_APPDEST/app.sock"
-          test "$(stat -c %a "$socket")" = 600
-          curl -fsS http://127.0.0.1:18787/playlist.m3u | grep -Fx '#EXTM3U x-tvg-url="http://127.0.0.1:18787/epg.xml"'
-          curl -fsS http://127.0.0.1:18787/epg.xml | grep -Fx '<tv></tv>'
-          curl -fsS http://127.0.0.1:18787/logos/sample | cmp - fnos/icon-64.png
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18787/api/state)" = 404
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18787/api/logo-preview/sample)" = 404
-          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:18787/api/logos/refresh)" = 404
-          test "$(curl -s -o /dev/null -w '%{http_code}' --unix-socket "$socket" http://localhost/app/iptv-manager/api/state)" = 403
-          gateway=(--unix-socket "$socket" -H 'X-Trim-Userid: 1000' -H 'X-Trim-Isadmin: true')
-          for path in playlist.m3u epg.xml logos/sample; do
-            test "$(curl -s -o /dev/null -w '%{http_code}' "${gateway[@]}" "http://localhost/app/iptv-manager/$path")" = 404
-          done
-          curl -fsS "${gateway[@]}" http://localhost/app/iptv-manager/api/state | jq -e '.state.channels[0].id == "sample"'
-          curl -fsS "${gateway[@]}" http://localhost/app/iptv-manager/api/logo-preview/sample | cmp - fnos/icon-64.png
+          cargo +stable rustc --locked --release --target "$TARGET" -- \
+            -C linker=rust-lld -C linker-flavor=ld.lld
+          mkdir -p target/fnos
+          cp "target/$TARGET/release/iptv-manager" "target/fnos/iptv-manager-$ARCH"
+      - name: Verify fnOS startup and gateway
+        run: bash fnos/smoke-test.sh
       - uses: actions/upload-artifact@v4
         with:
           name: iptv-manager-${{ matrix.arch }}
           path: target/fnos/iptv-manager-${{ matrix.arch }}
           if-no-files-found: error
+          overwrite: true
 
   release:
     if: github.ref == 'refs/heads/main'
@@ -110,36 +103,8 @@ jobs:
           node --check public/app.js
           bash -n fnos/main
           node fnos/build.mjs "$VERSION"
-          cd dist
-          package="IPTV-${VERSION}-fnOS.fpk"
-          tar -tf "$package"
-          tar -xf "$package" app.tgz
-          tar -tvf app.tgz > app-contents.txt
-          grep -E '^-rwx.*iptv-manager-x86_64$' app-contents.txt
-          grep -E '^-rwx.*iptv-manager-aarch64$' app-contents.txt
-          if grep -q '^l' app-contents.txt; then
-            echo "The fnOS payload must not contain symbolic links" >&2
-            exit 1
-          fi
-          sha256sum "$package" > "$package.sha256"
+          bash fnos/check-package.sh "$VERSION"
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          tag="v$VERSION"
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $tag already exists"
-            exit 0
-          fi
-          previous=$(git describe --tags --match 'v[0-9]*' --abbrev=0 "$GITHUB_SHA^" 2>/dev/null || true)
-          range="$GITHUB_SHA"
-          if [ -n "$previous" ]; then range="$previous..$GITHUB_SHA"; fi
-          {
-            printf '## 本版改动\n\n'
-            git log --format='- %s (%h)%n%b' "$range" -- . ':(exclude)logo/**'
-            if [ -n "$previous" ]; then
-              printf '\n[查看完整变更](https://github.com/%s/compare/%s...%s)\n' "$GITHUB_REPOSITORY" "$previous" "$tag"
-            fi
-          } > "$RUNNER_TEMP/release-notes.md"
-          gh release create "$tag" "dist/IPTV-${VERSION}-fnOS.fpk" "dist/IPTV-${VERSION}-fnOS.fpk.sha256" \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "IPTV $VERSION" --notes-file "$RUNNER_TEMP/release-notes.md"
+        run: bash fnos/publish.sh

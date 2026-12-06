@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, open, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -8,9 +8,9 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const version = process.argv[2] ?? '1.0.0';
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Expected a version such as 1.0.0');
 const fnpack = process.env.FNPACK || 'fnpack';
-const stage = await mkdtemp(join(tmpdir(), 'iptv-fpk-'));
 const output = resolve(root, 'dist');
 const binaries = resolve(process.env.IPTV_BINARIES || join(root, 'target', 'fnos'));
+const executables = [['iptv-manager-x86_64', 62], ['iptv-manager-aarch64', 183]];
 
 function run(command, args, cwd) {
   const result = spawnSync(command, args, { cwd, stdio: 'inherit' });
@@ -18,6 +18,21 @@ function run(command, args, cwd) {
   if (result.status !== 0) throw new Error(`${basename(command)} failed with exit code ${result.status}`);
 }
 
+for (const [name, machine] of executables) {
+  const file = await open(join(binaries, name), 'r');
+  try {
+    const header = Buffer.alloc(20);
+    const { bytesRead } = await file.read(header);
+    if (bytesRead !== header.length || header.subarray(0, 6).toString('hex') !== '7f454c460201' ||
+        header.readUInt16LE(18) !== machine) {
+      throw new Error(`${name} is not a Linux ELF executable for the expected architecture`);
+    }
+  } finally {
+    await file.close();
+  }
+}
+
+const stage = await mkdtemp(join(tmpdir(), 'iptv-fpk-'));
 try {
   run(fnpack, ['create', 'iptv-manager'], stage);
   const pkg = join(stage, 'iptv-manager');
@@ -36,8 +51,7 @@ try {
     copy('icon-256.png', 'app/ui/images/icon_256.png')
   ]);
   for (const script of await readdir(join(pkg, 'cmd'))) await chmod(join(pkg, 'cmd', script), 0o755);
-  for (const arch of ['x86_64', 'aarch64']) {
-    const name = `iptv-manager-${arch}`;
+  for (const [name] of executables) {
     await copyFile(join(binaries, name), join(app, name));
     await chmod(join(app, name), 0o755);
   }

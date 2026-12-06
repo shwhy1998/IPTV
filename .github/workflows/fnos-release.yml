@@ -4,10 +4,9 @@ on:
   push:
     branches: [main]
     paths:
-      - server.js
-      - epg.js
-      - package.json
-      - package-lock.json
+      - Cargo.toml
+      - Cargo.lock
+      - 'src/**'
       - 'public/**'
       - 'fnos/**'
       - '.github/workflows/fnos-release.yml'
@@ -15,9 +14,63 @@ on:
   workflow_dispatch:
 
 jobs:
+  compile:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Rust binary
+        env:
+          ARCH: ${{ matrix.arch }}
+          CC: musl-gcc
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          rustup update stable
+          target="$ARCH-unknown-linux-musl"
+          rustup target add --toolchain stable "$target"
+          cargo +stable rustc --locked --release --target "$target" -- \
+            -C linker=rust-lld -C linker-flavor=ld.lld
+          mkdir -p target/fnos
+          cp "target/$target/release/iptv-manager" "target/fnos/iptv-manager-$ARCH"
+      - name: Verify fnOS startup and gateway
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          smoke=$(mktemp -d)
+          export TRIM_APPDEST="$smoke/app"
+          export TRIM_PKGVAR="$smoke/var"
+          export TRIM_DATA_SHARE_PATHS="$smoke/data"
+          export TRIM_SERVICE_PORT=18787
+          mkdir -p "$TRIM_APPDEST" "$TRIM_PKGVAR" "$TRIM_DATA_SHARE_PATHS"
+          cp "target/fnos/iptv-manager-$ARCH" "$TRIM_APPDEST/"
+          printf '{"channels":[],"epgSources":[]}' > "$TRIM_DATA_SHARE_PATHS/settings.json"
+          trap 'bash fnos/main stop; cat "$TRIM_PKGVAR/app.log" 2>/dev/null || true; rm -rf "$smoke"' EXIT
+          bash fnos/main start
+          bash fnos/main status
+          socket="$TRIM_APPDEST/app.sock"
+          test "$(stat -c %a "$socket")" = 600
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18787/api/state)" = 404
+          test "$(curl -s -o /dev/null -w '%{http_code}' --unix-socket "$socket" http://localhost/app/iptv-manager/api/state)" = 403
+          curl -fsS --unix-socket "$socket" -H 'X-Trim-Userid: 1000' -H 'X-Trim-Isadmin: true' \
+            http://localhost/app/iptv-manager/api/state | jq -e '.state.channels == []'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iptv-manager-${{ matrix.arch }}
+          path: target/fnos/iptv-manager-${{ matrix.arch }}
+          if-no-files-found: error
+
   release:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    needs: compile
     permissions:
       contents: write
     steps:
@@ -27,11 +80,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: npm
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: iptv-manager-*
+          path: target/fnos
+          merge-multiple: true
       - name: Set release version
         run: echo "VERSION=1.0.$((GITHUB_RUN_NUMBER - 1))" >> "$GITHUB_ENV"
-      - name: Install dependencies
-        run: npm ci --omit=dev --no-bin-links
       - name: Download fnpack
         run: |
           curl --fail --silent --show-error --location --retry 3 \
@@ -41,8 +96,6 @@ jobs:
           echo "FNPACK=$RUNNER_TEMP/fnpack" >> "$GITHUB_ENV"
       - name: Build and inspect package
         run: |
-          node --check server.js
-          node --check epg.js
           node --check public/app.js
           bash -n fnos/main
           node fnos/build.mjs "$VERSION"
@@ -51,6 +104,8 @@ jobs:
           tar -tf "$package"
           tar -xf "$package" app.tgz
           tar -tvf app.tgz > app-contents.txt
+          grep -E '^-rwx.*iptv-manager-x86_64$' app-contents.txt
+          grep -E '^-rwx.*iptv-manager-aarch64$' app-contents.txt
           if grep -q '^l' app-contents.txt; then
             echo "The fnOS payload must not contain symbolic links" >&2
             exit 1

@@ -1,12 +1,12 @@
 # IPTV 管理台
 
-基于 Node.js 的自托管 IPTV 管理台，用于维护局域网 IPTV 的频道、RTP／UDP 组播线路、台标、电子节目单（EPG）和快速换台（FCC）配置。管理台生成 M3U 和 XMLTV。rtp2httpd 拉取 M3U、转发运营商组播并处理 FCC，播放器连接 rtp2httpd 收看。使用前需要准备可用的 IPTV 组播地址，以及能访问组播网络的 rtp2httpd 实例。
+使用 Rust 后端的自托管 IPTV 管理台，用于维护局域网 IPTV 的频道、RTP／UDP 组播线路、台标、电子节目单（EPG）和快速换台（FCC）配置。管理台生成 M3U 和 XMLTV。rtp2httpd 拉取 M3U、转发运营商组播并处理 FCC，播放器连接 rtp2httpd 收看。使用前需要准备可用的 IPTV 组播地址，以及能访问组播网络的 rtp2httpd 实例。
 
 ## 安装与启动
 
 ### 飞牛 fnOS
 
-1. 确认 fnOS 版本至少为 **1.1.3100**，并在 NAS 上安装 **Node.js 22 或更高版本**。
+1. 确认 fnOS 版本至少为 **1.1.3100**。安装包包含 x86-64 和 ARM64 的 Rust 可执行文件，无需在 NAS 上安装 Node.js。
 2. 从 [GitHub Releases](https://github.com/shwhy1998/IPTV/releases/latest) 下载 `IPTV-<版本>-fnOS.fpk`，在飞牛应用中心手动安装并启动。
 3. 使用 NAS 管理员账号从飞牛桌面打开 **IPTV 管理台**。管理入口由飞牛网关鉴权。
 4. 在 rtp2httpd 中添加外部 M3U 来源 `http://<NAS 的局域网 IP>:8787/playlist.m3u`。如果应用使用了其他订阅端口，请替换示例中的 `8787`。
@@ -15,11 +15,10 @@
 
 ### 从源码运行
 
-本机需安装 Node.js 22 或更高版本。在仓库根目录运行以下命令。
+本机需安装稳定版 Rust 工具链及目标平台的编译器和链接器。在仓库根目录运行以下命令。
 
 ```sh
-npm ci
-npm start
+cargo run --locked --release
 ```
 
 打开 `http://localhost:8787/`。局域网中的 rtp2httpd 应使用运行管理台的主机 IP，例如 `http://192.168.1.10:8787/playlist.m3u`。独立模式监听全部 IPv4 网卡，管理页面和配置接口没有登录鉴权，请将端口限制在可信网络内。
@@ -27,7 +26,7 @@ npm start
 | 环境变量 | 默认值 | 用途 |
 | --- | --- | --- |
 | `PORT` | `8787` | HTTP 监听端口 |
-| `DATA_DIR` | 项目下的 `data/` | 频道配置和 EPG 缓存目录 |
+| `DATA_DIR` | 当前工作目录下的 `data/` | 频道配置、EPG 缓存和台标缓存目录 |
 | `PUBLIC_BASE_URL` | 根据 HTTP 请求的主机名和端口生成 | 指定 M3U 内 XMLTV 和上传台标链接的来源，例如 `https://iptv.example.com`。仅使用协议、主机名和端口 |
 
 ## 配置频道并接入播放器
@@ -62,7 +61,7 @@ M3U 中的链接默认使用拉取请求的主机名和端口。请用 rtp2httpd
 
 - `settings.json` 保存频道、线路、EPG 关联、FCC 设置和已上传的台标。`epg/` 保存各源的 XMLTV 缓存。备份时复制整个数据目录，恢复时先停止服务再把备份放回原数据目录。
 - 独立运行时，数据位于 `DATA_DIR` 指定的位置或项目的 `data/`。飞牛版优先使用应用数据共享目录 `iptv-manager/data`，不可用时使用应用变量目录下的 `data/`。升级会沿用已有配置，并在共享目录尚无配置时尝试迁移旧数据。
-- 飞牛应用启动失败时，检查 Node.js 版本、订阅端口是否被占用，并查看应用变量目录下的 `app.log`。
+- 飞牛应用启动失败时，检查设备架构、订阅端口是否被占用，并查看应用变量目录下的 `app.log`。
 - 能订阅 M3U 但无法播放时，先确认 rtp2httpd 已刷新外部 M3U，再检查 rtp2httpd 主机是否能接收对应组播。订阅成功只验证列表可获取。
 - 节目单为空时，先检查源的刷新状态，再确认对应频道已保存 EPG 关联。播放器还需要能访问 M3U 中引用的节目单地址。
 
@@ -70,16 +69,28 @@ M3U 中的链接默认使用拉取请求的主机名和端口。请用 rtp2httpd
 
 | 路径 | 职责 |
 | --- | --- |
-| [`server.js`](./server.js) | Node.js HTTP 服务、配置校验和持久化、M3U 与台标输出 |
-| [`epg.js`](./epg.js) | XMLTV 拉取、定时刷新、缓存和多源合并 |
+| [`src/main.rs`](./src/main.rs) | Rust HTTP 服务、飞牛网关、M3U 与台标输出 |
+| [`src/config.rs`](./src/config.rs) | 配置校验、旧配置迁移和持久化 |
+| [`src/epg.rs`](./src/epg.rs) | XMLTV 拉取、定时刷新、缓存和多源合并 |
 | [`public/`](./public/) | 原生 HTML、CSS 和 JavaScript 管理页面 |
 | [`fnos/`](./fnos/) | 飞牛网关配置、应用生命周期脚本和 FPK 构建脚本 |
 | [`logo/`](./logo/) | 单独维护的公开台标资源与来源说明，可按需用作频道台标 |
 
-在 Linux 上准备 Node.js 22+ 和 `fnpack` 后，可从仓库根目录构建 FPK。若 `fnpack` 不在 PATH 中，通过 `FNPACK` 指定其绝对路径。
+在对应架构的 Linux 主机上，使用稳定版 Rust 和 `musl-tools` 分别编译两个可执行文件。以下命令在 x86-64 和 ARM64 主机上各运行一次。
 
 ```sh
-npm ci --omit=dev --no-bin-links
+arch=$(uname -m)
+target="$arch-unknown-linux-musl"
+rustup target add "$target"
+CC=musl-gcc cargo rustc --locked --release --target "$target" -- \
+  -C linker=rust-lld -C linker-flavor=ld.lld
+mkdir -p target/fnos
+cp "target/$target/release/iptv-manager" "target/fnos/iptv-manager-$arch"
+```
+
+将两个可执行文件汇总到 `target/fnos/` 后，在 Linux x86-64 主机上用 Node.js 和 `fnpack` 打包。可通过 `IPTV_BINARIES` 指定二进制文件目录，通过 `FNPACK` 指定打包工具的路径。
+
+```sh
 node fnos/build.mjs 1.0.0
 ```
 

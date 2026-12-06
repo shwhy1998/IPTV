@@ -40,3 +40,4 @@ for path in playlist.m3u epg.xml logos/sample; do
 done
 curl -fsS "${gateway[@]}" http://localhost/app/iptv-manager/api/state | jq -e '.state.channels[0].id == "sample"'
 curl -fsS "${gateway[@]}" http://localhost/app/iptv-manager/api/logo-preview/sample | cmp - fnos/icon-64.png
+curl -fsS "${gateway[@]}" http://localhost/app/iptv-manager/favicon.png | cmp - fnos/icon-64.png

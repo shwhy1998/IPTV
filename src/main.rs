@@ -68,18 +68,23 @@ async fn main() -> Result<()> {
     let assets = [
         (
             "/",
-            include_str!("../public/index.html"),
+            include_bytes!("../public/index.html").as_slice(),
             "text/html; charset=utf-8",
         ),
         (
             "/app.js",
-            include_str!("../public/app.js"),
+            include_bytes!("../public/app.js").as_slice(),
             "text/javascript; charset=utf-8",
         ),
         (
             "/style.css",
-            include_str!("../public/style.css"),
+            include_bytes!("../public/style.css").as_slice(),
             "text/css; charset=utf-8",
+        ),
+        (
+            "/favicon.png",
+            include_bytes!("../fnos/icon-64.png").as_slice(),
+            "image/png",
         ),
     ]
     .into_iter()

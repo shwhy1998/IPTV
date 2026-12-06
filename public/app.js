@@ -119,18 +119,21 @@ main.addEventListener('load', event => {
   if (event.target.matches('.logo-image')) event.target.parentElement.classList.add('logo-loaded');
 }, true);
 
+function logoStatus(channel) {
+  const result = logoResults.get(channel.id);
+  if (result?.source === channel.logo) return result.error ? `刷新失败：${result.error}` : '已刷新';
+  if (!channel.logo) return '未设置台标';
+  return channel.logo.startsWith('data:') ? '已上传' : '图片链接';
+}
+
 function logoManager() {
   const hasRemote = state.channels.some(channel => /^https?:\/\//i.test(channel.logo));
   const rows = state.channels.map(channel => {
     const uploaded = channel.logo.startsWith('data:');
-    const result = logoResults.get(channel.id);
-    const status = result?.source === channel.logo
-      ? result.error ? `刷新失败：${result.error}` : '已刷新'
-      : channel.logo ? uploaded ? '已上传' : '图片链接' : '未设置台标';
     return `<li class="row logo-row">
       ${channelLogo(channel, true)}
       <div class="grow source-info"><strong>${escape(channel.name)}</strong>
-        <small>${escape(status)}</small>
+        <small data-logo-status="${attr(channel.id)}">${escape(logoStatus(channel))}</small>
         ${channel.logo && !uploaded ? `<small class="source-url">${escape(channel.logo)}</small>` : ''}</div>
       ${button('编辑台标', 'edit-logo', `data-id="${attr(channel.id)}" aria-label="编辑 ${attr(channel.name)} 的台标"`)}
     </li>`;
@@ -262,6 +265,7 @@ function editor() {
 
 function sourceStatus(source) {
   const cached = epgSources.find(item => item.id === source.id && item.url === source.url);
+  if (cached?.error) return `刷新失败：${cached.error}`;
   return cached?.refreshedAt ? `${cached.channels.length} 个频道 · 上次刷新 ${new Date(cached.refreshedAt)
     .toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}` : '尚未刷新';
 }
@@ -276,7 +280,7 @@ function settingsPage() {
     <div class="row source-row">
       <div class="grow source-info"><strong>${escape(source.name)}</strong>
         <small class="source-url">${escape(source.url)}</small>
-        <small data-source-status="${source.id}">${sourceStatus(source)}</small></div>
+        <small data-source-status="${source.id}">${escape(sourceStatus(source))}</small></div>
       <div class="actions">
         ${button('编辑', 'source-edit', `data-id="${source.id}" aria-label="编辑 ${attr(source.name)}"`)}
         ${button('刷新', 'read-epg', `data-id="${source.id}" aria-label="刷新 ${attr(source.name)}"`)}
@@ -373,6 +377,44 @@ async function refreshEpg(control, id) {
     control.disabled = false;
   }
 }
+
+async function updateRefreshStatus() {
+  if (!state || document.hidden) return;
+  if (page === 'logos' && !draft && !refreshingLogos) {
+    const results = await api('/api/logos');
+    if (page !== 'logos' || draft || refreshingLogos) return;
+    const previous = logoResults;
+    logoResults = new Map(results.map(result => [result.id, result]));
+    const channels = new Map(state.channels.map(channel => [channel.id, channel]));
+    for (const element of main.querySelectorAll('[data-logo-status]')) {
+      const channel = channels.get(element.dataset.logoStatus);
+      if (!channel) continue;
+      element.textContent = logoStatus(channel);
+      const current = logoResults.get(channel.id);
+      const earlier = previous.get(channel.id);
+      if (current?.source === channel.logo && !current.error &&
+          (earlier?.source !== current.source || earlier.error)) {
+        const img = element.closest('.logo-row')?.querySelector('.logo-image');
+        if (img) img.src = img.src;
+      }
+    }
+  } else if (page === 'settings') {
+    const sources = await api('/api/epg');
+    if (page !== 'settings') return;
+    epgSources = sources;
+    for (const element of main.querySelectorAll('[data-source-status]')) {
+      const source = state.epgSources.find(item => item.id === element.dataset.sourceStatus);
+      if (source) element.textContent = sourceStatus(source);
+    }
+  }
+}
+
+async function pollRefreshStatus() {
+  await updateRefreshStatus().catch(() => {});
+  setTimeout(pollRefreshStatus, 6000);
+}
+
+setTimeout(pollRefreshStatus, 6000);
 
 document.addEventListener('click', async event => {
   const picker = main.querySelector('.epg-picker[open]');

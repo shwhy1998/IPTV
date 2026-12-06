@@ -57,7 +57,10 @@ jobs:
           bash fnos/main status
           socket="$TRIM_APPDEST/app.sock"
           test "$(stat -c %a "$socket")" = 600
+          curl -fsS http://127.0.0.1:18787/playlist.m3u | grep -Fx '#EXTM3U x-tvg-url="http://127.0.0.1:18787/epg.xml"'
+          curl -fsS http://127.0.0.1:18787/epg.xml | grep -Fx '<tv></tv>'
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18787/api/state)" = 404
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:18787/api/logos/refresh)" = 404
           test "$(curl -s -o /dev/null -w '%{http_code}' --unix-socket "$socket" http://localhost/app/iptv-manager/api/state)" = 403
           curl -fsS --unix-socket "$socket" -H 'X-Trim-Userid: 1000' -H 'X-Trim-Isadmin: true' \
             http://localhost/app/iptv-manager/api/state | jq -e '.state.channels == []'

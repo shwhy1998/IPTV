@@ -1,7 +1,7 @@
 use crate::{
     App,
     config::{Config, Source, atomic_write, encode, source_id},
-    download,
+    refresh::{Job, download},
 };
 use anyhow::{Result, ensure};
 use chrono::{SecondsFormat, Utc};
@@ -154,7 +154,7 @@ pub fn current<'a>(cache: &'a HashMap<String, Arc<Guide>>, source: &Source) -> O
         .map(Arc::as_ref)
 }
 
-pub fn report(config: &Config, cache: &HashMap<String, Arc<Guide>>) -> Vec<Value> {
+pub fn report(app: &App, config: &Config, cache: &HashMap<String, Arc<Guide>>) -> Vec<Value> {
     config
         .epg_sources
         .iter()
@@ -162,6 +162,11 @@ pub fn report(config: &Config, cache: &HashMap<String, Arc<Guide>>) -> Vec<Value
             let mut item = json!(source);
             let guide = current(cache, source);
             item["refreshedAt"] = json!(guide.map(|guide| &guide.file.time));
+            item["error"] = json!(
+                app.epg_jobs
+                    .result(&(source.id.clone(), source.url.clone()))
+                    .and_then(Result::err)
+            );
             item["channels"] = json!(
                 guide
                     .map(|guide| guide.channels.as_slice())
@@ -212,10 +217,16 @@ pub fn xmltv(config: &Config, cache: &HashMap<String, Arc<Guide>>) -> String {
     definitions
 }
 
-pub async fn refresh(app: &App, source: &Source) -> Result<()> {
+pub fn start(app: &Arc<App>, source: Source) -> Job {
+    let owned = app.clone();
+    let key = (source.id.clone(), source.url.clone());
+    app.epg_jobs
+        .start(key, async move { refresh(&owned, &source).await })
+}
+
+async fn refresh(app: &App, source: &Source) -> Result<()> {
     ensure!(source_id(&source.id), "EPG 源 ID 无效");
-    let lock = app.epg_locks.lock(&source.id);
-    let _guard = lock.lock().await;
+    let _permit = app.epg_limit.acquire().await?;
     let bytes = download(&app.client, &source.url, Duration::from_secs(120), 32 << 20).await?;
     let url = source.url.clone();
     let (guide, serialized) = tokio::task::spawn_blocking(move || -> Result<_> {
@@ -257,6 +268,18 @@ pub async fn refresh(app: &App, source: &Source) -> Result<()> {
     Ok(())
 }
 
+pub fn warm(app: &Arc<App>, sources: Vec<Source>) {
+    for source in sources {
+        let name = source.name.clone();
+        let job = start(app, source);
+        tokio::spawn(async move {
+            if let Err(error) = job.wait().await {
+                eprintln!("无法刷新 {name} 的 EPG: {error}");
+            }
+        });
+    }
+}
+
 pub async fn schedule(app: Arc<App>) {
     let mut interval = tokio::time::interval(Duration::from_secs(10));
     let mut last_slot = String::new();
@@ -284,13 +307,6 @@ pub async fn schedule(app: Arc<App>) {
             .collect();
         drop(state);
         startup = false;
-        for source in sources {
-            let app = app.clone();
-            tokio::spawn(async move {
-                if let Err(error) = refresh(&app, &source).await {
-                    eprintln!("无法刷新 {} 的 EPG: {error}", source.name);
-                }
-            });
-        }
+        warm(&app, sources);
     }
 }

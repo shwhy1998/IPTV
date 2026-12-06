@@ -154,11 +154,13 @@ function channelList() {
   return header('频道与线路', `${state.channels.length} 个频道，${state.channels.reduce((total, channel) => total + channel.lines.length, 0)} 条组播线路`,
     `<div class="actions">${button('分组管理', 'groups')}${button('＋ 新增频道', 'new', 'class="primary"')}</div>`) +
     (state.channels.length || groups.length ? `<section class="panel channel-panel" aria-label="频道列表">
-      <div class="group-tabs" aria-label="频道分组">${[['', '全部', state.channels.length], ...groups.map(group => [':' + group, group, state.channels.filter(channel => channel.group === group).length]), ...(hasUngrouped ? [[':', '未分组', state.channels.filter(channel => !channel.group).length]] : [])].map(([value, name, count]) => button(escape(name) + '<span>' + count + '</span>', 'filter-group', `data-value="${attr(value)}" aria-pressed="${value === groupFilter}"`)).join('')}</div><div class="list-head">
-      ${field('搜索频道', 'channel-search', channelQuery, 'type="search" placeholder="输入频道名或组播地址"')}
-      ${select('按分组筛选', 'group-filter', groupFilter, [
-        ['', '全部分组'], ...groups.map(group => [':' + group, group]), ...(hasUngrouped ? [[':', '未分组']] : [])
-      ])}<p class="list-count" aria-live="polite"></p></div>
+      <div class="channel-toolbar">
+        <div class="group-tabs" role="group" aria-label="频道分组">${[['', '全部', state.channels.length], ...groups.map(group => [':' + group, group, state.channels.filter(channel => channel.group === group).length]), ...(hasUngrouped ? [[':', '未分组', state.channels.filter(channel => !channel.group).length]] : [])].map(([value, name, count]) => button(escape(name) + '<span>' + count + '</span>', 'filter-group', `data-value="${attr(value)}" aria-pressed="${value === groupFilter}"`)).join('')}</div>
+        <div class="channel-search" role="search">
+          <input name="channel-search" type="search" aria-label="搜索频道" placeholder="搜索频道名或组播地址" value="${attr(channelQuery)}">
+        </div>
+        <p class="list-count" role="status"></p>
+      </div>
       <div class="channel-columns" aria-hidden="true"><span>频道</span><span>线路</span><span>FCC</span><span>操作</span></div>${
       channels.map(({ channel, index }, position) => {
         const previous = channels.slice(0, position).findLast(item => item.channel.group === channel.group);
@@ -189,7 +191,7 @@ function filterChannels() {
     if (!row.hidden) visible++;
   }
   count.textContent = `${visible} 个频道`;
-  count.hidden = !term && !groupFilter;
+  count.hidden = !term;
   main.querySelector('.channel-empty').hidden = visible > 0;
 }
 
@@ -430,7 +432,11 @@ document.addEventListener('click', async event => {
       editingSource = null;
       if (page === 'settings') epgSources = await api('/api/epg');
     } else if (action === 'filter-group') {
+      if (groupFilter === control.dataset.value) return;
       groupFilter = control.dataset.value;
+      render();
+      main.querySelector('.group-tabs [aria-pressed="true"]')?.focus();
+      return;
     } else if (action === 'source-add' || action === 'source-edit' || action === 'source-cancel') {
       editingSource = action === 'source-cancel' ? null : id ?? '';
       render();
@@ -579,11 +585,6 @@ main.addEventListener('keydown', event => {
 });
 
 main.addEventListener('change', async event => {
-  if (event.target.name === 'group-filter') {
-    groupFilter = event.target.value;
-    render();
-    main.querySelector('[name="group-filter"]').focus();
-  }
   if (event.target.name === 'logo-file') {
     const input = event.target;
     const file = input.files[0];

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
@@ -36,9 +36,46 @@ pub fn sources(config: &Config) -> impl Iterator<Item = (&str, &str)> {
         .map(|channel| (channel.id.as_str(), channel.logo.as_str()))
 }
 
+fn cache_key(url: &str) -> String {
+    format!("{:x}", Sha256::digest(url))
+}
+
 fn cache_path(app: &App, url: &str) -> PathBuf {
-    let key = format!("{:x}", Sha256::digest(url));
-    app.data.join("logos").join(key)
+    app.data.join("logos").join(cache_key(url))
+}
+
+pub fn prune(directory: &Path, config: &Config) {
+    let keep: HashSet<_> = sources(config).map(|(_, url)| cache_key(url)).collect();
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => {
+            eprintln!("无法读取台标缓存目录：{error}");
+            return;
+        }
+    };
+    for entry in entries {
+        let result = (|| -> std::io::Result<()> {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(key) = name.to_str() else {
+                return Ok(());
+            };
+            if key.len() == 64
+                && key
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                && !keep.contains(key)
+                && entry.file_type()?.is_file()
+            {
+                std::fs::remove_file(entry.path())?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            eprintln!("无法清理台标缓存：{error}");
+        }
+    }
 }
 
 pub async fn cached(app: &App, url: &str) -> Result<Option<(Vec<u8>, &'static str)>> {
@@ -52,10 +89,9 @@ pub async fn cached(app: &App, url: &str) -> Result<Option<(Vec<u8>, &'static st
 fn start(app: &Arc<App>, url: String) -> Job {
     let owned = app.clone();
     app.logo_jobs.start(url.clone(), async move {
-        let _permit = owned.logo_limit.acquire().await?;
+        let permit = owned.logo_limit.acquire().await?;
         let bytes = download(&owned.client, &url, Duration::from_secs(10), 4 << 20).await?;
-        let path = cache_path(&owned, &url);
-        tokio::task::spawn_blocking(move || {
+        let bytes = tokio::task::spawn_blocking(move || {
             ensure!(
                 logo_type(&bytes).is_some(),
                 "台标需为 PNG、JPEG、WebP 或 GIF 图片"
@@ -70,7 +106,19 @@ fn start(app: &Arc<App>, url: String) -> Job {
             reader
                 .decode()
                 .map_err(|error| anyhow::anyhow!("台标图片无效或尺寸超限：{error}"))?;
-            atomic_write(&path, &bytes)
+            Ok::<_, anyhow::Error>(bytes)
+        })
+        .await??;
+        drop(permit);
+        let persistence = owned.persistence.clone().lock_owned().await;
+        tokio::task::spawn_blocking(move || {
+            let _persistence = persistence;
+            let current =
+                sources(&owned.state.blocking_read().config).any(|(_, source)| source == url);
+            if current {
+                atomic_write(&cache_path(&owned, &url), &bytes)?;
+            }
+            Ok(())
         })
         .await?
     })
@@ -85,11 +133,19 @@ pub fn refresh_in_background(app: &Arc<App>, urls: HashSet<String>, only_missing
         let mut jobs = Vec::new();
         for url in urls {
             if !only_missing || !matches!(cached(&app, &url).await, Ok(Some(_))) {
-                jobs.push(start(&app, url));
+                jobs.push((start(&app, url.clone()), url));
             }
         }
-        for job in jobs {
-            if let Err(error) = job.wait().await {
+        for (job, url) in jobs {
+            let mut result = job.wait().await;
+            // The URL may have been re-added after an older job skipped its write.
+            if result.is_ok()
+                && matches!(cached(&app, &url).await, Ok(None))
+                && sources(&app.state.read().await.config).any(|(_, source)| source == url)
+            {
+                result = start(&app, url).wait().await;
+            }
+            if let Err(error) = result {
                 eprintln!("无法在后台刷新台标：{error}");
             }
         }
@@ -124,4 +180,42 @@ pub fn report(app: &App, config: &Config) -> Vec<Value> {
         })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prune_preserves_a_logo_while_any_channel_uses_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = Config::load(&directory.path().join("settings.json")).unwrap();
+        let url = "https://example.test/shared.png";
+        for id in ["first", "second"] {
+            config.channels.push(
+                serde_json::from_value(json!({
+                    "id": id, "name": id, "group": "", "logo": url, "lines": []
+                }))
+                .unwrap(),
+            );
+        }
+        let shared = directory.path().join(cache_key(url));
+        let orphan = directory
+            .path()
+            .join(cache_key("https://example.test/orphan.png"));
+        let other = directory.path().join("notes.txt");
+        for path in [&shared, &orphan, &other] {
+            std::fs::write(path, b"fixture").unwrap();
+        }
+
+        config.channels.pop();
+        prune(directory.path(), &config);
+        assert!(shared.is_file());
+        assert!(!orphan.exists());
+
+        config.channels.clear();
+        prune(directory.path(), &config);
+        assert!(!shared.exists());
+        assert!(other.is_file());
+    }
 }

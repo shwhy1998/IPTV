@@ -116,6 +116,13 @@ fn field<'a>(headers: &'a HeaderMap, key: &str) -> &'a str {
         .unwrap_or_default()
 }
 
+pub(crate) fn config_tag(config: &Config) -> Result<String> {
+    Ok(format!(
+        "\"{}\"",
+        URL_SAFE_NO_PAD.encode(Sha256::digest(serde_json::to_vec(config)?))
+    ))
+}
+
 async fn save_config(app: &Arc<App>, request: Request) -> Response {
     if field(request.headers(), "content-type")
         .split(';')
@@ -126,6 +133,7 @@ async fn save_config(app: &Arc<App>, request: Request) -> Response {
     {
         return error(415, "请使用 JSON 提交设置");
     }
+    let expected = request.headers().get(header::IF_MATCH).cloned();
     let Ok(Ok(bytes)) = tokio::time::timeout(
         Duration::from_secs(30),
         to_bytes(request.into_body(), MAX_SETTINGS),
@@ -138,7 +146,7 @@ async fn save_config(app: &Arc<App>, request: Request) -> Response {
     let persistence = app.persistence.clone().lock_owned().await;
     match tokio::task::spawn_blocking(move || {
         let _persistence = persistence;
-        persist_config(&app, &bytes)
+        persist_config(&app, &bytes, expected.as_ref())
     })
     .await
     {
@@ -147,8 +155,25 @@ async fn save_config(app: &Arc<App>, request: Request) -> Response {
     }
 }
 
-fn persist_config(app: &Arc<App>, bytes: &[u8]) -> Response {
-    let result = (|| -> Result<Config> {
+fn persist_config(
+    app: &Arc<App>,
+    bytes: &[u8],
+    expected: Option<&header::HeaderValue>,
+) -> Response {
+    let current = app.state.blocking_read().config_tag.clone();
+    if expected.is_some_and(|value| {
+        !value.to_str().is_ok_and(|tags| {
+            tags.split(',')
+                .map(str::trim)
+                .any(|tag| tag == "*" || tag == current)
+        })
+    }) {
+        return error(
+            412,
+            "配置已在其他页面更新，请先保留本页未保存的修改，刷新页面后再合并保存",
+        );
+    }
+    let result = (|| -> Result<(Config, String)> {
         let mut value: Value = serde_json::from_slice(bytes)?;
         ensure!(value.is_object(), "配置不是 JSON 对象");
         if value.get("epgRefreshTimes").is_none_or(Value::is_null) {
@@ -156,14 +181,15 @@ fn persist_config(app: &Arc<App>, bytes: &[u8]) -> Response {
         }
         let mut config: Config = serde_json::from_value(value)?;
         config.validate()?;
+        let tag = config_tag(&config)?;
         atomic_write(
             &app.data.join("settings.json"),
             &serde_json::to_vec_pretty(&config)?,
         )?;
-        Ok(config)
+        Ok((config, tag))
     })();
     match result {
-        Ok(config) => {
+        Ok((config, tag)) => {
             let state = app.state.blocking_read();
             let new_epg = config
                 .epg_sources
@@ -178,6 +204,8 @@ fn persist_config(app: &Arc<App>, bytes: &[u8]) -> Response {
                 .cloned()
                 .collect();
             let old_logos: HashSet<_> = logos::sources(&state.config).collect();
+            let urls: HashSet<_> = logos::sources(&config).map(|(_, url)| url).collect();
+            let prune_logos = old_logos.iter().any(|(_, url)| !urls.contains(url));
             let new_logos = logos::sources(&config)
                 .filter(|source| !old_logos.contains(source))
                 .map(|(_, url)| url)
@@ -209,15 +237,19 @@ fn persist_config(app: &Arc<App>, bytes: &[u8]) -> Response {
                 .map(|source| (source.id.clone(), source.url.clone()))
                 .collect();
             app.epg_jobs.retain(|key| source_keys.contains(key));
-            let urls: HashSet<_> = logos::sources(&config).map(|(_, url)| url).collect();
             app.logo_jobs.retain(|key| urls.contains(key.as_str()));
-            state.config = config;
-            state.guide_response = None;
+            let config = Arc::new(config);
+            state.config = config.clone();
+            state.config_tag = tag.clone();
+            state.guide_response = Default::default();
             *state.playlist_response.get_mut().unwrap() = None;
             drop(state);
+            if prune_logos {
+                logos::prune(&app.data.join("logos"), &config);
+            }
             epg::warm(app, new_epg);
             logos::refresh_in_background(app, new_logos, false);
-            json_response(200, json!({"saved": true}))
+            json_response(200, json!({"saved": true, "version": tag}))
         }
         Err(reason) => error(400, reason),
     }
@@ -319,7 +351,13 @@ async fn dispatch(app: &Arc<App>, request: Request, gateway: bool) -> Response {
         _ => {}
     }
     match path {
-        "/api/state" => json_response(200, json!({"state": app.state.read().await.config})),
+        "/api/state" => {
+            let state = app.state.read().await;
+            json_response(
+                200,
+                json!({"state": &*state.config, "version": state.config_tag}),
+            )
+        }
         "/api/epg" => {
             let state = app.state.read().await;
             json_response(200, json!(epg::report(app, &state.config, &state.epg)))
@@ -329,23 +367,32 @@ async fn dispatch(app: &Arc<App>, request: Request, gateway: bool) -> Response {
             json_response(200, json!(logos::report(app, &state.config)))
         }
         "/epg.xml" => {
-            if let Some(guide) = app.state.read().await.guide_response.clone() {
-                return guide.response(headers, true);
-            }
-            let mut state = app.state.write().await;
-            let guide = match &state.guide_response {
-                Some(guide) => guide.clone(),
-                None => {
-                    let guide = Arc::new(Representation::new(
-                        epg::xmltv(&state.config, &state.epg),
-                        "application/xml; charset=utf-8",
-                    ));
-                    state.guide_response = Some(guide.clone());
-                    guide
+            let (cached, config, epg) = {
+                let state = app.state.read().await;
+                if let Some(guide) = state.guide_response.get().cloned() {
+                    drop(state);
+                    return guide.response(headers, true);
                 }
+                (
+                    state.guide_response.clone(),
+                    state.config.clone(),
+                    state.epg.clone(),
+                )
             };
-            drop(state);
-            guide.response(headers, true)
+            match cached
+                .get_or_try_init(|| {
+                    tokio::task::spawn_blocking(move || {
+                        Arc::new(Representation::new(
+                            epg::xmltv(&config, &epg),
+                            "application/xml; charset=utf-8",
+                        ))
+                    })
+                })
+                .await
+            {
+                Ok(guide) => guide.response(headers, true),
+                Err(reason) => error(500, reason),
+            }
         }
         "/playlist.m3u" => {
             let host = field(headers, "host");
@@ -459,13 +506,15 @@ mod tests {
     async fn subscriptions_follow_saved_config_and_requested_origin() {
         let data = tempfile::tempdir().unwrap();
         let path = data.path().join("settings.json");
+        let config = Config::load(&path).unwrap();
         let app = Arc::new(App {
             data: data.path().to_owned(),
             public_base: None,
             state: RwLock::new(AppState {
-                config: Config::load(&path).unwrap(),
+                config_tag: config_tag(&config).unwrap(),
+                config: Arc::new(config),
                 epg: HashMap::new(),
-                guide_response: None,
+                guide_response: Default::default(),
                 playlist_response: Default::default(),
             }),
             persistence: Default::default(),
@@ -521,9 +570,37 @@ mod tests {
             "lines": [{"protocol":"rtp", "target":"239.1.2.3:1234", "label":"高清",
                        "mode":"inherit", "fcc":"", "fccType":""}]
         }], "epgSources": [], "fcc": "10.0.0.8:9000", "fccType": "huawei"});
+        let read_state = request(
+            "GET",
+            "/app/iptv-manager/api/state",
+            "localhost",
+            "",
+            Body::empty(),
+        );
+        let snapshot = dispatch(&app, read_state, true).await;
+        let snapshot: Value =
+            serde_json::from_slice(&to_bytes(snapshot.into_body(), 4096).await.unwrap()).unwrap();
+        let version = snapshot["version"].as_str().unwrap();
+        let guarded_save = |config: Value, tag: &str| {
+            let mut request = save(config);
+            request
+                .headers_mut()
+                .insert(header::IF_MATCH, tag.parse().unwrap());
+            request
+        };
+        let saved = dispatch(&app, guarded_save(config.clone(), version), true).await;
+        assert_eq!(saved.status(), 200);
+        let saved: Value =
+            serde_json::from_slice(&to_bytes(saved.into_body(), 4096).await.unwrap()).unwrap();
+        let saved_version = saved["version"].as_str().unwrap();
+        assert_ne!(saved_version, version);
+        let mut stale = config.clone();
+        stale["channels"][0]["name"] = json!("Stale edit");
         assert_eq!(
-            dispatch(&app, save(config.clone()), true).await.status(),
-            200
+            dispatch(&app, guarded_save(stale, version), true)
+                .await
+                .status(),
+            412
         );
         assert_eq!(Config::load(&path).unwrap().channels[0].name, "Example");
         let saved = dispatch(&app, read("first.local:8787", &old_tag), false).await;
@@ -559,6 +636,11 @@ mod tests {
         let guide = || request("GET", "/epg.xml", "first.local:8787", "", Body::empty());
         let empty = dispatch(&app, guide(), false).await;
         let empty_tag = field(empty.headers(), "etag").to_owned();
+        let mut cached_request = guide();
+        cached_request
+            .headers_mut()
+            .insert(header::IF_NONE_MATCH, empty_tag.parse().unwrap());
+        assert_eq!(dispatch(&app, cached_request, false).await.status(), 304);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let upstream = tokio::spawn(async move {
@@ -573,7 +655,9 @@ mod tests {
         config["epgSources"] =
             json!([{"id":"fixture", "name":"Local fixture", "url":format!("http://{address}/")}]);
         assert_eq!(
-            dispatch(&app, save(config.clone()), true).await.status(),
+            dispatch(&app, guarded_save(config.clone(), saved_version), true)
+                .await
+                .status(),
             200
         );
         let source = app.state.read().await.config.epg_sources[0].clone();

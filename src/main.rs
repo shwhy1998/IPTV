@@ -16,7 +16,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::{RwLock, Semaphore};
+use tokio::sync::{OnceCell, RwLock, Semaphore};
 
 struct App {
     data: PathBuf,
@@ -32,9 +32,10 @@ struct App {
 }
 
 struct AppState {
-    config: Config,
+    config: Arc<Config>,
+    config_tag: String,
     epg: HashMap<String, Arc<epg::Guide>>,
-    guide_response: Option<Arc<Representation>>,
+    guide_response: Arc<OnceCell<Arc<Representation>>>,
     playlist_response: Mutex<Option<(String, Arc<Representation>)>>,
 }
 
@@ -72,6 +73,8 @@ async fn main() -> Result<()> {
     std::fs::create_dir_all(data.join("epg"))?;
     std::fs::create_dir_all(data.join("logos"))?;
     let config = Config::load(&data.join("settings.json"))?;
+    let config_tag = http::config_tag(&config)?;
+    logos::prune(&data.join("logos"), &config);
     let epg = epg::load(&data.join("epg"), &config.epg_sources);
     let assets = [
         (
@@ -102,9 +105,10 @@ async fn main() -> Result<()> {
         data,
         public_base,
         state: RwLock::new(AppState {
-            config,
+            config: Arc::new(config),
+            config_tag,
             epg,
-            guide_response: None,
+            guide_response: Default::default(),
             playlist_response: Mutex::new(None),
         }),
         persistence: Arc::default(),

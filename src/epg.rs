@@ -270,7 +270,7 @@ async fn refresh(app: &Arc<App>, source: &Source) -> Result<()> {
             )?;
             let mut state = app.state.blocking_write();
             state.epg.insert(source.id, Arc::new(guide));
-            state.guide_response = None;
+            state.guide_response = Default::default();
         }
         Ok(())
     })

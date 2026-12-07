@@ -1,6 +1,7 @@
 const main = document.querySelector('#main');
 const toast = document.querySelector('#toast');
 let state;
+let version;
 let page = 'channels';
 let draft;
 let groupFilter = '';
@@ -146,7 +147,11 @@ async function api(url, options) {
 }
 
 async function save(next, message) {
-  await api('/api/state', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(next) });
+  ({ version } = await api('/api/state', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', 'If-Match': version },
+    body: JSON.stringify(next)
+  }));
   state = next;
   notice(message);
 }
@@ -802,7 +807,7 @@ main.addEventListener('submit', async event => {
 });
 
 try {
-  ({ state } = await api('/api/state'));
+  ({ state, version } = await api('/api/state'));
   render();
 } catch (error) {
   notice(error.message, true);

@@ -12,7 +12,7 @@
 
 ## 安装
 
-**飞牛 fnOS**（1.1.3100 及以上，x86-64／ARM64）。从 [GitHub Releases](https://github.com/shwhy1998/IPTV/releases/latest) 下载 `.fpk`，在飞牛应用中心手动安装，再用管理员账号从飞牛桌面打开管理台。NAS 无需安装 Node.js。升级时可直接安装新版 FPK，沿用已有配置。
+**飞牛 fnOS**（1.1.3100 及以上，x86-64／ARM64）。从 [GitHub Releases](https://github.com/shwhy1998/Iptv-manage/releases/latest) 下载 `.fpk`，在飞牛应用中心手动安装，再用管理员账号从飞牛桌面打开管理台。NAS 无需安装 Node.js。升级时可直接安装新版 FPK，沿用已有配置。
 
 ## 使用
 

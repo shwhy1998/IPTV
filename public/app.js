@@ -194,15 +194,26 @@ function logoManager() {
 
 function channelList() {
   const groups = groupNames(state);
-  const hasUngrouped = state.channels.some(channel => !channel.group);
+  const counts = new Map();
+  const last = new Map();
+  const neighbors = state.channels.map((channel, index) => {
+    const group = channel.group || '';
+    counts.set(group, (counts.get(group) ?? 0) + 1);
+    const previous = last.get(group);
+    const entry = { channel, index, previous: previous?.index };
+    if (previous) previous.next = index;
+    last.set(group, entry);
+    return entry;
+  });
+  const hasUngrouped = counts.has('');
   if (groupFilter && ![...groups, ...(hasUngrouped ? [''] : [])].includes(groupFilter.slice(1))) groupFilter = '';
-  const channels = state.channels.map((channel, index) => ({ channel, index }))
+  const channels = neighbors
     .filter(({ channel }) => !groupFilter || ':' + channel.group === groupFilter);
   return header('频道与线路', `${state.channels.length} 个频道，${state.channels.reduce((total, channel) => total + channel.lines.length, 0)} 条组播线路`,
     `<div class="actions channel-heading-actions">${button('分组管理', 'groups')}${button('新增频道', 'new', 'class="primary"')}</div>`) +
     (state.channels.length || groups.length ? `<section class="panel channel-panel" aria-label="频道列表">
       <div class="channel-toolbar">
-        <div class="group-tabs" role="group" aria-label="频道分组">${[['', '全部', state.channels.length], ...groups.map(group => [':' + group, group, state.channels.filter(channel => channel.group === group).length]), ...(hasUngrouped ? [[':', '未分组', state.channels.filter(channel => !channel.group).length]] : [])].map(([value, name, count]) => button('<span>' + escape(name) + '</span><small>' + count + '</small>', 'filter-group', `data-value="${attr(value)}" aria-pressed="${value === groupFilter}"`)).join('')}</div>
+        <div class="group-tabs" role="group" aria-label="频道分组">${[['', '全部', state.channels.length], ...groups.map(group => [':' + group, group, counts.get(group) ?? 0]), ...(hasUngrouped ? [[':', '未分组', counts.get('')]] : [])].map(([value, name, count]) => button('<span>' + escape(name) + '</span><small>' + count + '</small>', 'filter-group', `data-value="${attr(value)}" aria-pressed="${value === groupFilter}"`)).join('')}</div>
         <div class="channel-search" role="search">
           ${icon('search')}
           <input name="channel-search" type="search" aria-label="搜索频道" placeholder="搜索频道名或组播地址" value="${attr(channelQuery)}">
@@ -210,9 +221,7 @@ function channelList() {
         <p class="list-count" role="status"></p>
       </div>
       <div class="channel-columns" aria-hidden="true"><span>频道</span><span>线路</span><span>FCC</span><span>操作</span></div>${
-      channels.map(({ channel, index }, position) => {
-        const previous = channels.slice(0, position).findLast(item => item.channel.group === channel.group);
-        const next = channels.slice(position + 1).find(item => item.channel.group === channel.group);
+      channels.map(({ channel, index, previous, next }) => {
         const fcc = channel.lines.some(line => line.mode === 'custom' ? line.fcc : line.mode === 'inherit' && state.fcc);
         const labels = channel.lines.map(line => line.label || '高清');
         const terms = [channel.name, channel.group, ...channel.lines.map(line => line.target), ...labels].join(' ').toLowerCase();
@@ -221,8 +230,8 @@ function channelList() {
         <small class="channel-address">${escape(channel.lines[0]?.target || '')}</small></div></div>
         <div class="line-labels" aria-label="线路">${labels.map(label => `<span>${escape(label)}</span>`).join('')}</div>
         <div class="fcc-status ${fcc ? 'is-enabled' : ''}" aria-label="FCC ${fcc ? '已配置' : '未配置'}">${fcc ? '已配置' : '未配置'}</div>
-        <div class="actions">${button(icon('up'), 'move', `data-index="${index}" data-target="${previous?.index ?? ''}" title="上移频道" aria-label="上移 ${attr(channel.name)}" ${previous ? '' : 'disabled'}`)}
-        ${button(icon('down'), 'move', `data-index="${index}" data-target="${next?.index ?? ''}" title="下移频道" aria-label="下移 ${attr(channel.name)}" ${next ? '' : 'disabled'}`)}
+        <div class="actions">${button(icon('up'), 'move', `data-index="${index}" data-target="${previous ?? ''}" title="上移频道" aria-label="上移 ${attr(channel.name)}" ${previous === undefined ? 'disabled' : ''}`)}
+        ${button(icon('down'), 'move', `data-index="${index}" data-target="${next ?? ''}" title="下移频道" aria-label="下移 ${attr(channel.name)}" ${next === undefined ? 'disabled' : ''}`)}
         ${button('编辑', 'edit', `data-id="${channel.id}"`)}</div></article>`;
       }).join('')
       }<p class="empty-group channel-empty" hidden>没有匹配的频道。</p></section>` : `<section class="empty">

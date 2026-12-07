@@ -9,13 +9,20 @@ use anyhow::{Result, ensure};
 use config::{Config, http_url};
 use http::{Representation, router};
 use refresh::Jobs;
-use std::{collections::HashMap, env, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    env,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::sync::{RwLock, Semaphore};
 
 struct App {
     data: PathBuf,
     public_base: Option<String>,
     state: RwLock<AppState>,
+    persistence: Arc<tokio::sync::Mutex<()>>,
     client: reqwest::Client,
     logo_jobs: Jobs<String>,
     epg_jobs: Jobs<(String, String)>,
@@ -28,6 +35,7 @@ struct AppState {
     config: Config,
     epg: HashMap<String, Arc<epg::Guide>>,
     guide_response: Option<Arc<Representation>>,
+    playlist_response: Mutex<Option<(String, Arc<Representation>)>>,
 }
 
 #[tokio::main]
@@ -97,7 +105,9 @@ async fn main() -> Result<()> {
             config,
             epg,
             guide_response: None,
+            playlist_response: Mutex::new(None),
         }),
+        persistence: Arc::default(),
         client: reqwest::Client::new(),
         logo_jobs: Jobs::default(),
         epg_jobs: Jobs::default(),

@@ -52,6 +52,9 @@ jobs:
             target/release
             target/${{ steps.rust.outputs.target }}/release
           key: cargo-${{ steps.rust.outputs.target }}-${{ steps.rust.outputs.compiler }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', '.github/workflows/fnos-release.yml') }}
+      - name: Test Rust behavior
+        if: matrix.arch == 'x86_64'
+        run: cargo +stable test --locked
       - name: Build Rust binary
         env:
           ARCH: ${{ matrix.arch }}

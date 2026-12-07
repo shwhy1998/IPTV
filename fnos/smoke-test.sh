@@ -41,3 +41,25 @@ done
 curl -fsS "${gateway[@]}" http://localhost/app/iptv-manager/api/state | jq -e '.state.channels[0].id == "sample"'
 curl -fsS "${gateway[@]}" http://localhost/app/iptv-manager/api/logo-preview/sample | cmp - fnos/icon-64.png
 curl -fsS "${gateway[@]}" http://localhost/app/iptv-manager/favicon.png | cmp - fnos/icon-64.png
+
+settings_url=http://localhost/app/iptv-manager/api/state
+playlist_tag() {
+  curl -fsSI "$origin/playlist.m3u" | awk 'tolower($1) == "etag:" {sub(/\r$/, "", $2); print $2}'
+}
+old_tag=$(playlist_tag)
+test -n "$old_tag"
+jq '.channels[0].lines = [
+  {protocol:"rtp",target:"239.1.2.3:1234",label:"高清",mode:"inherit",fcc:"",fccType:""},
+  {protocol:"udp",target:"239.1.2.4:1234",label:"超高清",mode:"off",fcc:"",fccType:""}
+] | .fcc = "10.0.0.8:9000" | .fccType = "huawei" | .epgRefreshTimes = ["06:40"]' \
+  "$TRIM_DATA_SHARE_PATHS/settings.json" > "$smoke/next.json"
+curl -fsS "${gateway[@]}" -X PUT -H 'Content-Type: application/json' --data-binary "@$smoke/next.json" "$settings_url" | jq -e '.saved'
+curl -fsS -H "If-None-Match: $old_tag" "$origin/playlist.m3u" > "$smoke/playlist.m3u"
+grep -Fx 'rtp://239.1.2.3:1234/?fcc=10.0.0.8:9000&fcc-type=huawei$高清' "$smoke/playlist.m3u"
+grep -Fx 'udp://239.1.2.4:1234$超高清' "$smoke/playlist.m3u"
+new_tag=$(playlist_tag)
+test -n "$new_tag" && test "$new_tag" != "$old_tag"
+test "$(curl -sS -o /dev/null -w '%{http_code}' -H "If-None-Match: $new_tag" "$origin/playlist.m3u")" = 304
+bash fnos/main stop
+bash fnos/main start
+curl -fsS "$origin/playlist.m3u" | cmp - "$smoke/playlist.m3u"

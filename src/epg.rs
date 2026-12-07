@@ -224,7 +224,7 @@ pub fn start(app: &Arc<App>, source: Source) -> Job {
         .start(key, async move { refresh(&owned, &source).await })
 }
 
-async fn refresh(app: &App, source: &Source) -> Result<()> {
+async fn refresh(app: &Arc<App>, source: &Source) -> Result<()> {
     ensure!(source_id(&source.id), "EPG 源 ID 无效");
     let _permit = app.epg_limit.acquire().await?;
     let bytes = download(&app.client, &source.url, Duration::from_secs(120), 32 << 20).await?;
@@ -251,21 +251,30 @@ async fn refresh(app: &App, source: &Source) -> Result<()> {
         Ok((guide, serialized))
     })
     .await??;
-    let mut state = app.state.write().await;
-    if state
-        .config
-        .epg_sources
-        .iter()
-        .any(|s| s.id == source.id && s.url == source.url)
-    {
-        atomic_write(
-            &app.data.join("epg").join(format!("{}.json", source.id)),
-            &serialized,
-        )?;
-        state.epg.insert(source.id.clone(), Arc::new(guide));
-        state.guide_response = None;
-    }
-    Ok(())
+    let persistence = app.persistence.clone().lock_owned().await;
+    let app = app.clone();
+    let source = source.clone();
+    tokio::task::spawn_blocking(move || {
+        let _persistence = persistence;
+        let current = app
+            .state
+            .blocking_read()
+            .config
+            .epg_sources
+            .iter()
+            .any(|s| s.id == source.id && s.url == source.url);
+        if current {
+            atomic_write(
+                &app.data.join("epg").join(format!("{}.json", source.id)),
+                &serialized,
+            )?;
+            let mut state = app.state.blocking_write();
+            state.epg.insert(source.id, Arc::new(guide));
+            state.guide_response = None;
+        }
+        Ok(())
+    })
+    .await?
 }
 
 pub fn warm(app: &Arc<App>, sources: Vec<Source>) {

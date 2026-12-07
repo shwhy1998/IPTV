@@ -13,12 +13,60 @@ let refreshingLogos = false;
 let toastTimer;
 
 const theme = document.querySelector('#theme');
-theme.value = document.documentElement.dataset.theme || 'system';
-theme.addEventListener('change', () => {
-  if (theme.value === 'system') delete document.documentElement.dataset.theme;
-  else document.documentElement.dataset.theme = theme.value;
+const themeOptions = document.querySelector('#theme-options');
+const logoDialog = document.querySelector('#logo-dialog');
+
+/*
+ * Lucide 0.468.0 — ISC License (https://lucide.dev/license)
+ * Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part
+ * of Feather (MIT). All other copyright (c) for Lucide are held by Lucide
+ * Contributors 2022.
+ *
+ * Permission to use, copy, modify, and/or distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+const iconPaths = {
+  up: '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+  down: '<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>',
+  chevron: '<path d="m6 9 6 6 6-6"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  pencil: '<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>',
+  upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/>',
+  close: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>'
+};
+const icon = name => `<svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${iconPaths[name]}</svg>`;
+
+function displayTheme(value) {
+  for (const option of themeOptions.querySelectorAll('button')) {
+    const selected = option.dataset.themeChoice === value;
+    option.setAttribute('aria-pressed', selected);
+    if (selected) {
+      theme.textContent = option.textContent;
+      theme.insertAdjacentHTML('beforeend', icon('chevron'));
+      theme.setAttribute('aria-label', '外观：' + option.textContent);
+    }
+  }
+}
+displayTheme(document.documentElement.dataset.theme || 'system');
+themeOptions.addEventListener('click', event => {
+  const value = event.target.dataset.themeChoice;
+  if (!value) return;
+  if (value === 'system') delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = value;
+  displayTheme(value);
+  themeOptions.hidePopover();
+  theme.focus();
   try {
-    localStorage.setItem('iptv-theme', theme.value);
+    localStorage.setItem('iptv-theme', value);
   } catch {}
 });
 
@@ -65,7 +113,7 @@ function guidePicker() {
     <input type="hidden" name="epg-channel" value="${attr(selected)}">
     <details class="epg-picker">
       <summary aria-labelledby="epg-label epg-value">
-        <span id="epg-value">${escape(guideLabel(draft.epgSourceId, draft.epgId))}</span>
+        <span id="epg-value">${escape(guideLabel(draft.epgSourceId, draft.epgId))}</span>${icon('chevron')}
       </summary>
       <div class="epg-menu">
         <input name="epg-search" type="search" aria-label="搜索 EPG 频道" autocomplete="off" placeholder="搜索频道名或 ID">
@@ -115,7 +163,7 @@ function channelLogo(channel, saved = false) {
   return `<span class="logo" aria-hidden="true"><span class="logo-initials">${escape(initials)}</span>${logo}</span>`;
 }
 
-main.addEventListener('load', event => {
+document.addEventListener('load', event => {
   if (event.target.matches('.logo-image')) event.target.parentElement.classList.add('logo-loaded');
 }, true);
 
@@ -123,25 +171,24 @@ function logoStatus(channel) {
   const result = logoResults.get(channel.id);
   if (result?.source === channel.logo) return result.error ? `刷新失败：${result.error}` : '已刷新';
   if (!channel.logo) return '未设置台标';
-  return channel.logo.startsWith('data:') ? '已上传' : '图片链接';
+  return channel.logo.startsWith('data:') ? '已上传' : '';
 }
 
 function logoManager() {
   const hasRemote = state.channels.some(channel => /^https?:\/\//i.test(channel.logo));
-  const rows = state.channels.map(channel => {
-    const uploaded = channel.logo.startsWith('data:');
-    return `<li class="row logo-row">
+  const tiles = state.channels.map(channel => `<li class="logo-tile">
       ${channelLogo(channel, true)}
-      <div class="grow source-info"><strong>${escape(channel.name)}</strong>
-        <small data-logo-status="${attr(channel.id)}">${escape(logoStatus(channel))}</small>
-        ${channel.logo && !uploaded ? `<small class="source-url">${escape(channel.logo)}</small>` : ''}</div>
-      ${button('编辑台标', 'edit-logo', `data-id="${attr(channel.id)}" aria-label="编辑 ${attr(channel.name)} 的台标"`)}
-    </li>`;
-  }).join('');
-  return header('台标管理', '按频道查看和编辑台标。刷新全部会重新下载图片链接。',
+      <strong>${escape(channel.name)}</strong>
+      <small data-logo-status="${attr(channel.id)}" ${logoStatus(channel) ? '' : 'hidden'}>${escape(logoStatus(channel))}</small>
+      <div class="actions">
+        ${button(icon('pencil'), 'edit-logo', `data-id="${attr(channel.id)}" title="编辑台标" aria-label="编辑 ${attr(channel.name)} 的台标"`)}
+        ${button(icon('upload'), 'upload-logo', `data-id="${attr(channel.id)}" title="上传台标" aria-label="上传 ${attr(channel.name)} 的台标"`)}
+      </div>
+    </li>`).join('');
+  return header('台标管理', `${state.channels.length} 个频道`,
     button(refreshingLogos ? '正在刷新…' : '刷新全部台标', 'refresh-logos',
       `class="primary" ${hasRemote && !refreshingLogos ? '' : 'disabled'}`)) +
-    (rows ? `<ul class="panel logo-list" aria-label="频道台标">${rows}</ul>`
+    (tiles ? `<ul class="logo-list" aria-label="频道台标">${tiles}</ul>`
       : '<p class="panel empty-group">添加频道后，可在这里管理台标。</p>');
 }
 
@@ -152,11 +199,12 @@ function channelList() {
   const channels = state.channels.map((channel, index) => ({ channel, index }))
     .filter(({ channel }) => !groupFilter || ':' + channel.group === groupFilter);
   return header('频道与线路', `${state.channels.length} 个频道，${state.channels.reduce((total, channel) => total + channel.lines.length, 0)} 条组播线路`,
-    `<div class="actions">${button('分组管理', 'groups')}${button('＋ 新增频道', 'new', 'class="primary"')}</div>`) +
+    `<div class="actions channel-heading-actions">${button('分组管理', 'groups')}${button('新增频道', 'new', 'class="primary"')}</div>`) +
     (state.channels.length || groups.length ? `<section class="panel channel-panel" aria-label="频道列表">
       <div class="channel-toolbar">
-        <div class="group-tabs" role="group" aria-label="频道分组">${[['', '全部', state.channels.length], ...groups.map(group => [':' + group, group, state.channels.filter(channel => channel.group === group).length]), ...(hasUngrouped ? [[':', '未分组', state.channels.filter(channel => !channel.group).length]] : [])].map(([value, name, count]) => button(escape(name) + '<span>' + count + '</span>', 'filter-group', `data-value="${attr(value)}" aria-pressed="${value === groupFilter}"`)).join('')}</div>
+        <div class="group-tabs" role="group" aria-label="频道分组">${[['', '全部', state.channels.length], ...groups.map(group => [':' + group, group, state.channels.filter(channel => channel.group === group).length]), ...(hasUngrouped ? [[':', '未分组', state.channels.filter(channel => !channel.group).length]] : [])].map(([value, name, count]) => button('<span>' + escape(name) + '</span><small>' + count + '</small>', 'filter-group', `data-value="${attr(value)}" aria-pressed="${value === groupFilter}"`)).join('')}</div>
         <div class="channel-search" role="search">
+          ${icon('search')}
           <input name="channel-search" type="search" aria-label="搜索频道" placeholder="搜索频道名或组播地址" value="${attr(channelQuery)}">
         </div>
         <p class="list-count" role="status"></p>
@@ -173,11 +221,11 @@ function channelList() {
         <small class="channel-address">${escape(channel.lines[0]?.target || '')}</small></div></div>
         <div class="line-labels" aria-label="线路">${labels.map(label => `<span>${escape(label)}</span>`).join('')}</div>
         <div class="fcc-status ${fcc ? 'is-enabled' : ''}" aria-label="FCC ${fcc ? '已配置' : '未配置'}">${fcc ? '已配置' : '未配置'}</div>
-        <div class="actions">${button('↑', 'move', `data-index="${index}" data-target="${previous?.index ?? ''}" aria-label="上移 ${attr(channel.name)}" ${previous ? '' : 'disabled'}`)}
-        ${button('↓', 'move', `data-index="${index}" data-target="${next?.index ?? ''}" aria-label="下移 ${attr(channel.name)}" ${next ? '' : 'disabled'}`)}
+        <div class="actions">${button(icon('up'), 'move', `data-index="${index}" data-target="${previous?.index ?? ''}" title="上移频道" aria-label="上移 ${attr(channel.name)}" ${previous ? '' : 'disabled'}`)}
+        ${button(icon('down'), 'move', `data-index="${index}" data-target="${next?.index ?? ''}" title="下移频道" aria-label="下移 ${attr(channel.name)}" ${next ? '' : 'disabled'}`)}
         ${button('编辑', 'edit', `data-id="${channel.id}"`)}</div></article>`;
       }).join('')
-      }<p class="empty-group channel-empty" hidden>没有匹配的频道。</p></section>` : `<section class="empty"><div aria-hidden="true" class="signal"><i></i><i></i><i></i><i></i></div>
+      }<p class="empty-group channel-empty" hidden>没有匹配的频道。</p></section>` : `<section class="empty">
       <h2>频道列表为空</h2><p>添加第一个频道，然后填入组播地址。</p>${button('新增频道', 'new')}</section>`);
 }
 
@@ -203,9 +251,9 @@ function groupManager() {
       ${field('分组名', 'group-name', group, 'required')}
       <span class="hint">${count} 个频道</span>
       <div class="actions">
-        <button type="submit">保存名称</button>
-        ${button('↑', 'group-up', `data-index="${index}" aria-label="上移 ${attr(group)}" ${index === 0 ? 'disabled' : ''}`)}
-        ${button('↓', 'group-down', `data-index="${index}" aria-label="下移 ${attr(group)}" ${index === groups.length - 1 ? 'disabled' : ''}`)}
+        <button type="submit">保存</button>
+        ${button(icon('up'), 'group-up', `data-index="${index}" aria-label="上移 ${attr(group)}" ${index === 0 ? 'disabled' : ''}`)}
+        ${button(icon('down'), 'group-down', `data-index="${index}" aria-label="下移 ${attr(group)}" ${index === groups.length - 1 ? 'disabled' : ''}`)}
         ${button('删除', 'group-delete', `data-index="${index}" class="danger" aria-label="删除 ${attr(group)}"`)}
       </div></form>`;
   }).join('');
@@ -221,20 +269,83 @@ function logoFields() {
   const saved = state.channels.some(channel => channel.id === draft.id && channel.logo === draft.logo);
   return `<div class="logo-editor">
     <div id="logo-preview">${channelLogo(draft, saved)}</div>
-    <div class="grid">
-      ${field('图片链接', 'logo-url', draft.logo.startsWith('data:') ? '' : draft.logo, 'type="url" placeholder="https://…"')}
-      <label>上传图片<input type="file" name="logo-file" accept="image/png,image/jpeg,image/webp,image/gif"></label>
-    </div>
+    ${field('图片链接', 'logo-url', draft.logo.startsWith('data:') ? '' : draft.logo, 'type="url" placeholder="https://…"')}
+    <label>上传图片<input type="file" name="logo-file" accept="image/png,image/jpeg,image/webp,image/gif"></label>
     ${button('移除台标', 'logo-remove', draft.logo ? '' : 'disabled')}
   </div>`;
 }
 
-function logoEditor() {
-  return header('编辑台标', escape(draft.name)) +
-    `<form id="logo-form" class="panel form-stack">${logoFields()}
-      <div class="actions"><button class="primary">保存台标</button>${button('取消', 'cancel')}</div>
-    </form>`;
+function openLogoDialog(channel, upload) {
+  logoDialog.innerHTML = `<form data-id="${attr(channel.id)}">
+    <header class="logo-dialog-header"><div><h2 id="logo-dialog-title">${upload ? '上传台标' : '编辑台标'}</h2><p>${escape(channel.name)}</p></div>
+      <button type="button" class="logo-dialog-close" aria-label="关闭弹窗">${icon('close')}</button>
+    </header>
+    <div class="logo-dialog-body">
+      <div class="logo-dialog-preview">${channelLogo(channel, true)}</div>
+      ${upload
+        ? '<label class="logo-file-picker"><strong>选择本地图片</strong><small>PNG、JPEG、WebP 或 GIF</small><input type="file" name="image" accept="image/png,image/jpeg,image/webp,image/gif" required autofocus></label>'
+        : field('台标地址', 'url', channel.logo.startsWith('data:') ? '' : channel.logo, 'type="url" placeholder="https://…" autofocus')}
+      <p class="dialog-error" role="alert" hidden></p>
+    </div>
+    <footer class="actions logo-dialog-footer">
+      <button type="submit" value="save" class="primary">${upload ? '上传并保存' : '保存修改'}</button>
+      <button type="submit" value="cancel" formnovalidate>取消</button>
+      ${!upload && channel.logo ? '<button type="submit" value="remove" class="danger">移除台标</button>' : ''}
+    </footer></form>`;
+  logoDialog.querySelector('.logo-dialog-close').addEventListener('click', () => logoDialog.close());
+  logoDialog.showModal();
 }
+
+logoDialog.addEventListener('submit', async event => {
+  event.preventDefault();
+  const { target: form, submitter } = event;
+  const action = submitter?.value;
+  if (action === 'cancel') {
+    logoDialog.close();
+    return;
+  }
+  const errorText = form.querySelector('.dialog-error');
+  const controls = [...form.querySelectorAll('button, input')];
+  controls.forEach(control => { control.disabled = true; });
+  errorText.hidden = true;
+  try {
+    const file = form.elements.image?.files[0];
+    const url = form.elements.url?.value.trim();
+    if (file && !/^image\/(png|jpeg|webp|gif)$/.test(file.type)) throw new Error('请选择 PNG、JPEG、WebP 或 GIF 图片');
+    const uploaded = file ? await imageData(file) : '';
+    const next = structuredClone(state);
+    const channel = next.channels.find(item => item.id === form.dataset.id);
+    channel.logo = action === 'remove' ? '' : uploaded || url || (channel.logo.startsWith('data:') ? channel.logo : '');
+    await save(next, '已保存台标');
+    logoDialog.close();
+    render();
+    const focusAction = file ? 'upload-logo' : 'edit-logo';
+    main.querySelector(`[data-action="${focusAction}"][data-id="${CSS.escape(channel.id)}"]`)?.focus({ preventScroll: true });
+  } catch (error) {
+    errorText.textContent = error.message;
+    errorText.hidden = false;
+  } finally {
+    controls.forEach(control => { control.disabled = false; });
+  }
+});
+logoDialog.addEventListener('cancel', event => {
+  if (logoDialog.querySelector('button:disabled')) event.preventDefault();
+});
+
+let uploadPreview;
+logoDialog.addEventListener('change', event => {
+  if (event.target.name !== 'image') return;
+  const file = event.target.files[0];
+  const preview = logoDialog.querySelector('.logo-dialog-preview');
+  if (uploadPreview) URL.revokeObjectURL(uploadPreview);
+  uploadPreview = file?.type.startsWith('image/') ? URL.createObjectURL(file) : undefined;
+  const channel = state.channels.find(item => item.id === event.target.form.dataset.id);
+  preview.innerHTML = uploadPreview ? channelLogo({ ...channel, logo: uploadPreview }) : channelLogo(channel, true);
+});
+logoDialog.addEventListener('close', () => {
+  if (uploadPreview) URL.revokeObjectURL(uploadPreview);
+  uploadPreview = undefined;
+});
 
 function editor() {
   const lines = draft.lines.map((line, index) => `<fieldset class="stream-line">
@@ -314,7 +425,7 @@ function render() {
   }
   main.innerHTML = ({
     channels: () => draft ? editor() : managingGroups ? groupManager() : channelList(),
-    logos: () => draft ? logoEditor() : logoManager(),
+    logos: logoManager,
     settings: settingsPage
   })[page]();
   filterChannels();
@@ -392,11 +503,12 @@ async function updateRefreshStatus() {
       const channel = channels.get(element.dataset.logoStatus);
       if (!channel) continue;
       element.textContent = logoStatus(channel);
+      element.hidden = !element.textContent;
       const current = logoResults.get(channel.id);
       const earlier = previous.get(channel.id);
       if (current?.source === channel.logo && !current.error &&
           (earlier?.source !== current.source || earlier.error)) {
-        const img = element.closest('.logo-row')?.querySelector('.logo-image');
+        const img = element.closest('.logo-tile')?.querySelector('.logo-image');
         if (img) img.src = img.src;
       }
     }
@@ -467,8 +579,9 @@ document.addEventListener('click', async event => {
     } else if (action === 'edit') {
       epgSources = await api('/api/epg');
       draft = structuredClone(state.channels.find(channel => channel.id === id));
-    } else if (action === 'edit-logo') {
-      draft = structuredClone(state.channels.find(channel => channel.id === id));
+    } else if (action === 'edit-logo' || action === 'upload-logo') {
+      openLogoDialog(state.channels.find(channel => channel.id === id), action === 'upload-logo');
+      return;
     } else if (action === 'refresh-logos') {
       refreshingLogos = true;
       control.disabled = true;
@@ -547,7 +660,7 @@ main.addEventListener('input', event => {
     form.querySelector('.epg-options').innerHTML = guideOptions(event.target.value, form.elements['epg-channel'].value);
   }
   if (['logo-url', 'name'].includes(event.target.name) &&
-      ['channel-form', 'logo-form'].includes(event.target.form?.id)) {
+      event.target.form?.id === 'channel-form') {
     updateLogoPreview(event.target.form);
   }
 });
@@ -658,9 +771,6 @@ main.addEventListener('submit', async event => {
       } else next.channels[position] = draft;
       next.groups = groupNames(next);
       sortChannelsByGroup(next);
-    } else if (form.id === 'logo-form') {
-      const channel = next.channels.find(channel => channel.id === draft.id);
-      channel.logo = value('logo-url') || (draft.logo.startsWith('data:') ? draft.logo : '');
     } else if (form.id === 'source-editor') {
       const id = form.dataset.source;
       const source = { id: id || newId(), name: value('source-name'), url: value('source-url') };

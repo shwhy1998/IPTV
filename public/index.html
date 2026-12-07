@@ -26,17 +26,19 @@
         <button data-page="logos">台标管理</button>
         <button data-page="settings">设置</button>
       </nav>
-      <label class="theme-control">
+      <div class="theme-control">
         <span>外观</span>
-        <select id="theme" aria-label="外观">
-          <option value="system">跟随系统</option>
-          <option value="light">日间模式</option>
-          <option value="dark">夜间模式</option>
-        </select>
-      </label>
+        <button id="theme" type="button" popovertarget="theme-options" aria-label="外观：跟随系统">跟随系统</button>
+        <div id="theme-options" popover aria-label="颜色模式">
+          <button type="button" data-theme-choice="system">跟随系统</button>
+          <button type="button" data-theme-choice="light">日间模式</button>
+          <button type="button" data-theme-choice="dark">夜间模式</button>
+        </div>
+      </div>
     </div>
   </header>
   <main id="main"></main>
+  <dialog id="logo-dialog" aria-labelledby="logo-dialog-title"></dialog>
   <output id="toast" role="status"></output>
 </body>
 </html>

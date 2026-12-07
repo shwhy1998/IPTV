@@ -6,6 +6,7 @@ let page = 'channels';
 let draft;
 let groupFilter = '';
 let channelQuery = '';
+const selectedChannels = new Set();
 let managingGroups = false;
 let epgSources = [];
 let editingSource = null;
@@ -16,6 +17,7 @@ let toastTimer;
 const theme = document.querySelector('#theme');
 const themeOptions = document.querySelector('#theme-options');
 const logoDialog = document.querySelector('#logo-dialog');
+const bulkDialog = document.querySelector('#bulk-dialog');
 
 /*
  * Lucide 0.468.0 — ISC License (https://lucide.dev/license)
@@ -198,6 +200,10 @@ function logoManager() {
 }
 
 function channelList() {
+  const channelIds = new Set(state.channels.map(channel => channel.id));
+  for (const id of selectedChannels) {
+    if (!channelIds.has(id)) selectedChannels.delete(id);
+  }
   const groups = groupNames(state);
   const counts = new Map();
   const last = new Map();
@@ -225,13 +231,21 @@ function channelList() {
         </div>
         <p class="list-count" role="status"></p>
       </div>
+      <div class="actions channel-bulk">
+        <label><input type="checkbox" name="select-visible-channels"> 全选当前结果</label>
+        <p class="channel-selection-count" role="status"></p>
+        ${button('清空选择', 'bulk-clear', 'disabled')}
+        ${button('批量迁移', 'bulk-move', 'disabled')}
+        ${button('批量删除', 'bulk-delete', 'class="danger" disabled')}
+      </div>
       <div class="channel-columns" aria-hidden="true"><span>频道</span><span>线路</span><span>FCC</span><span>操作</span></div>${
       channels.map(({ channel, index, previous, next }) => {
         const fcc = channel.lines.some(line => line.mode === 'custom' ? line.fcc : line.mode === 'inherit' && state.fcc);
         const labels = channel.lines.map(line => line.label || '高清');
         const terms = [channel.name, channel.group, ...channel.lines.map(line => line.target), ...labels].join(' ').toLowerCase();
         return `<article class="row channel-row" data-search="${attr(terms)}">
-        <div class="channel-identity">${channelLogo(channel, true)}<div><strong>${escape(channel.name)}</strong>
+        <div class="channel-identity"><input type="checkbox" name="select-channel" value="${attr(channel.id)}" aria-label="选择 ${attr(channel.name)}">
+        ${channelLogo(channel, true)}<div><strong>${escape(channel.name)}</strong>
         <small class="channel-address">${escape(channel.lines[0]?.target || '')}</small></div></div>
         <div class="line-labels" aria-label="线路">${labels.map(label => `<span>${escape(label)}</span>`).join('')}</div>
         <div class="fcc-status ${fcc ? 'is-enabled' : ''}" aria-label="FCC ${fcc ? '已配置' : '未配置'}">${fcc ? '已配置' : '未配置'}</div>
@@ -255,7 +269,104 @@ function filterChannels() {
   count.textContent = `${visible} 个频道`;
   count.hidden = !term;
   main.querySelector('.channel-empty').hidden = visible > 0;
+  updateChannelSelection();
 }
+
+function visibleChannelCheckboxes() {
+  return [...main.querySelectorAll('.channel-row:not([hidden]) [name="select-channel"]')];
+}
+
+function updateChannelSelection() {
+  const selectAll = main.querySelector('[name="select-visible-channels"]');
+  const checkboxes = visibleChannelCheckboxes();
+  const total = selectedChannels.size;
+  let visibleSelected = 0;
+  for (const checkbox of checkboxes) {
+    checkbox.checked = selectedChannels.has(checkbox.value);
+    if (checkbox.checked) visibleSelected++;
+  }
+  selectAll.disabled = !checkboxes.length;
+  selectAll.checked = checkboxes.length > 0 && visibleSelected === checkboxes.length;
+  selectAll.indeterminate = visibleSelected > 0 && !selectAll.checked;
+  const hiddenCount = total - visibleSelected;
+  main.querySelector('.channel-selection-count').textContent =
+    `已选 ${total} 个频道${hiddenCount ? `（${hiddenCount} 个在当前结果之外）` : ''}`;
+  for (const control of main.querySelectorAll('.channel-bulk button')) control.disabled = !total;
+}
+
+function openBulkDialog(action) {
+  if (!selectedChannels.size) return;
+  const moving = action === 'bulk-move';
+  bulkDialog.innerHTML = `<form data-action-type="${action}">
+    <header class="dialog-header"><h2 id="bulk-dialog-title">${moving ? '批量迁移频道' : '批量删除频道'}</h2></header>
+    <div class="dialog-body">
+      <p>${moving ? `将 ${selectedChannels.size} 个已选频道迁移到目标分组。`
+        : `确定删除 ${selectedChannels.size} 个已选频道及其所有线路？`}</p>
+      ${moving ? select('目标分组', 'destination', '', [['', '请选择分组'], [':', '未分组'],
+        ...groupNames(state).map(group => [':' + group, group])]) : ''}
+      <p class="dialog-error" role="alert" hidden></p>
+    </div>
+    <footer class="dialog-footer actions">
+      <button type="submit" class="${moving ? 'primary' : 'danger'}">${moving ? '确认迁移' : '确认删除'}</button>
+      <button type="button" class="bulk-cancel" ${moving ? '' : 'autofocus'}>取消</button>
+    </footer></form>`;
+  if (moving) {
+    const destination = bulkDialog.querySelector('select');
+    destination.required = true;
+    destination.setAttribute('autofocus', '');
+  }
+  bulkDialog.showModal();
+}
+
+bulkDialog.addEventListener('click', event => {
+  if (event.target.closest('.bulk-cancel')) bulkDialog.close();
+});
+
+bulkDialog.addEventListener('cancel', event => {
+  if (bulkDialog.hasAttribute('aria-busy')) event.preventDefault();
+});
+
+bulkDialog.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (bulkDialog.hasAttribute('aria-busy')) return;
+  const form = event.target;
+  const moving = form.dataset.actionType === 'bulk-move';
+  const errorMessage = form.querySelector('.dialog-error');
+  errorMessage.hidden = true;
+  bulkDialog.setAttribute('aria-busy', 'true');
+  for (const control of form.elements) control.disabled = true;
+  try {
+    const next = structuredClone(state);
+    next.groups = groupNames(next);
+    let count;
+    if (moving) {
+      const destination = form.elements.destination.value.slice(1);
+      const moved = next.channels.filter(channel => selectedChannels.has(channel.id) && channel.group !== destination);
+      if (!moved.length) throw new Error('所选频道已在目标分组');
+      const movedIds = new Set(moved.map(channel => channel.id));
+      next.channels = next.channels.filter(channel => !movedIds.has(channel.id));
+      for (const channel of moved) channel.group = destination;
+      next.channels.push(...moved);
+      sortChannelsByGroup(next);
+      count = moved.length;
+    } else {
+      next.channels = next.channels.filter(channel => !selectedChannels.has(channel.id));
+      count = state.channels.length - next.channels.length;
+    }
+    await save(next, `已${moving ? '迁移' : '删除'} ${count} 个频道`);
+    selectedChannels.clear();
+    bulkDialog.close();
+    render();
+    (main.querySelector('[name="select-visible-channels"]:enabled') ??
+      main.querySelector('[data-action="new"]'))?.focus();
+  } catch (error) {
+    errorMessage.textContent = error.message;
+    errorMessage.hidden = false;
+  } finally {
+    bulkDialog.removeAttribute('aria-busy');
+    for (const control of form.elements) control.disabled = false;
+  }
+});
 
 function groupManager() {
   const groups = groupNames(state);
@@ -563,6 +674,15 @@ document.addEventListener('click', async event => {
       render();
       main.querySelector('.group-tabs [aria-pressed="true"]')?.focus();
       return;
+    } else if (action === 'bulk-clear') {
+      selectedChannels.clear();
+      updateChannelSelection();
+      (main.querySelector('[name="select-visible-channels"]:enabled') ??
+        main.querySelector('[name="channel-search"]'))?.focus();
+      return;
+    } else if (action === 'bulk-move' || action === 'bulk-delete') {
+      openBulkDialog(action);
+      return;
     } else if (action === 'source-add' || action === 'source-edit' || action === 'source-cancel') {
       editingSource = action === 'source-cancel' ? null : id ?? '';
       render();
@@ -712,6 +832,16 @@ main.addEventListener('keydown', event => {
 });
 
 main.addEventListener('change', async event => {
+  if (event.target.name === 'select-visible-channels' || event.target.name === 'select-channel') {
+    const input = event.target;
+    const checkboxes = input.name === 'select-channel' ? [input] : visibleChannelCheckboxes();
+    for (const checkbox of checkboxes) {
+      if (input.checked) selectedChannels.add(checkbox.value);
+      else selectedChannels.delete(checkbox.value);
+    }
+    updateChannelSelection();
+    return;
+  }
   if (event.target.name === 'logo-file') {
     const input = event.target;
     const file = input.files[0];
